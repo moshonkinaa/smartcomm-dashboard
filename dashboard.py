@@ -107,8 +107,8 @@ def audit_action(action_name, target_from_path=False, log_details=None):
         return wrapper
     return deco
 
-VERSION = "3.13.0"
-RELEASE_DATE = "2026-11-15"
+VERSION = "3.13.1"
+RELEASE_DATE = "2026-11-30"
 GITHUB_REPO = "moshonkinaa/smartcomm-dashboard"
 # SECURITY: допустимый идентификатор сервиса (идёт в filesystem-путь + docker compose).
 _SERVICE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -1595,9 +1595,16 @@ def _iridium_api_snapshot_impl():
 
 # ============ HEALTH CHECKS ============
 
+_NTP_CACHE = {"ts": 0.0, "v": False}
+
+
 def ntp_status():
+    # каждый вызов timedatectl будит systemd-timedated: 3 строки журнала + 4 от D-Bus раз в минуту (аудит 30.11.2026) -> кэш на 15 минут
+    if time.time() - _NTP_CACHE["ts"] < 900:
+        return _NTP_CACHE["v"]
     out = sh("timedatectl show -p NTPSynchronized --value").strip().lower()
-    return out == "yes"
+    _NTP_CACHE["ts"] = time.time(); _NTP_CACHE["v"] = (out == "yes")
+    return _NTP_CACHE["v"]
 
 
 def failed_units_list():
