@@ -107,8 +107,8 @@ def audit_action(action_name, target_from_path=False, log_details=None):
         return wrapper
     return deco
 
-VERSION = "3.13.1"
-RELEASE_DATE = "2026-11-30"
+VERSION = "3.13.2"
+RELEASE_DATE = "2026-12-03"
 GITHUB_REPO = "moshonkinaa/smartcomm-dashboard"
 # SECURITY: допустимый идентификатор сервиса (идёт в filesystem-путь + docker compose).
 _SERVICE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -366,8 +366,20 @@ _SAMPLED_CPU_MAX_AGE = 180   # сек (sampler шагает раз в 60с)
 # ============ Persisted metrics history (survives restarts) ============
 METRICS_DB = "/var/lib/smartcomm-dashboard/metrics.db"
 
+_METRICS_KEEP = None
+
 def _metrics_db():
     import sqlite3
+    global _METRICS_KEEP
+    if _METRICS_KEEP is None:
+        # 3.13.2: якорь-соединение (см. network._db_keeper): без него каждое открытие/закрытие metrics.db
+        # пересоздаёт -wal/-shm и делает лишний checkpoint.
+        try:
+            _METRICS_KEEP = sqlite3.connect(METRICS_DB, timeout=5, check_same_thread=False)
+            _METRICS_KEEP.execute("PRAGMA journal_mode=WAL")
+            _METRICS_KEEP.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except Exception:
+            _METRICS_KEEP = None
     con = sqlite3.connect(METRICS_DB, timeout=5, check_same_thread=False)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("""CREATE TABLE IF NOT EXISTS samples (

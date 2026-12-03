@@ -39,15 +39,39 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 # ============ DB ============
 
+_DB_KEEPER = None
+_DB_KEEPER_LOCK = threading.Lock()
+
+
+def _db_keeper():
+    """3.13.2: постоянное соединение-«якорь». Пока оно открыто, SQLite НЕ удаляет и не создаёт заново файлы
+    inventory.db-wal / -shm при закрытии коротких соединений. Раньше каждое db() (setting_get и т.п. — десятки раз
+    за цикл) было единственным соединением: при его закрытии SQLite делал checkpoint и удалял wal/shm, при
+    открытии создавал shm заново (8 страниц) → на SD-картах ≈1,3 МБ/мин лишней записи без единой строки данных."""
+    global _DB_KEEPER
+    if _DB_KEEPER is None:
+        with _DB_KEEPER_LOCK:
+            if _DB_KEEPER is None:
+                try:
+                    k = sqlite3.connect(str(DB_PATH), timeout=10, check_same_thread=False)
+                    k.execute("PRAGMA journal_mode = WAL")
+                    k.execute("SELECT count(*) FROM sqlite_master").fetchone()   # без чтения -wal/-shm не «закрепляются» за якорем
+                    _DB_KEEPER = k
+                except Exception:
+                    pass
+
+
 def db():
     # timeout=10 + WAL: без этого при конкурентном доступе (waitress-потоки +
     # background presence/sampler) получаем "database is locked" → 500 на всех
     # endpoints именно в момент сетевого сбоя. WAL позволяет concurrent read+write.
+    _db_keeper()
     conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA journal_size_limit = 1048576")   # после checkpoint WAL усекается до 1 МБ, а не держит пик
     return conn
 
 
