@@ -73,7 +73,9 @@ def _safe_int(v, default=0):
 # Теперь после отказа опрос замедляется 60→120→240→300с (потолок), а на первом
 # успехе сбрасывается к штатным 30с. Здоровый роутер не затрагивается:
 # fails=0 → next_try=0 → гейт никогда не срабатывает.
-_MT_BACKOFF = {"fails": 0, "next_try": 0.0}
+# «reason» — причина последнего отказа (для честного текста на плитке):
+# "auth" — роутер отклонил логин/пароль, "net" — нет связи/таймаут/обрыв.
+_MT_BACKOFF = {"fails": 0, "next_try": 0.0, "reason": ""}
 _MT_BACKOFF_LOCK = threading.Lock()
 _MT_BACKOFF_MAX = 300
 
@@ -87,10 +89,22 @@ def _backoff_ok():
     with _MT_BACKOFF_LOCK:
         _MT_BACKOFF["fails"] = 0
         _MT_BACKOFF["next_try"] = 0.0
+        _MT_BACKOFF["reason"] = ""
 
 
-def _backoff_fail():
+def _fail_reason(exc):
+    """auth — роутер именно отклонил вход (api: !trap на /login; REST: HTTP 401),
+    иначе net (таймаут, обрыв, отказ соединения, TLS и пр.)."""
+    if isinstance(exc, PermissionError):
+        return "auth"
+    if isinstance(exc, urllib.error.HTTPError) and exc.code == 401:
+        return "auth"
+    return "net"
+
+
+def _backoff_fail(reason="net"):
     with _MT_BACKOFF_LOCK:
+        _MT_BACKOFF["reason"] = reason
         _MT_BACKOFF["fails"] += 1
         _MT_BACKOFF["next_try"] = time.time() + min(
             30 * (2 ** _MT_BACKOFF["fails"]), _MT_BACKOFF_MAX)
@@ -246,8 +260,8 @@ def _req_api(path, ip, user, pw, use_tls, timeout):
     try:
         recs = _api_command(ip, user, pw, use_tls, "/" + p + "/print", timeout)
         _backoff_ok()
-    except Exception:
-        _backoff_fail()
+    except Exception as e:
+        _backoff_fail(_fail_reason(e))
         return None
     if p in _API_SINGLETON:
         return recs[0] if recs else None
@@ -295,8 +309,8 @@ def _req(network_bp, path, method="GET", body=None, timeout=4):
         result = json.loads(text)
         _backoff_ok()
         return result
-    except Exception:
-        _backoff_fail()
+    except Exception as e:
+        _backoff_fail(_fail_reason(e))
         return None
 
 
@@ -457,6 +471,19 @@ def mt_dhcp_leases(network_bp):
     return out
 
 
+def mt_error_text():
+    """Текст ошибки для плитки по причине последнего отказа. Раньше всегда было
+    «не отвечает или неверный пароль» — пугало «паролем» при обычном обрыве связи."""
+    with _MT_BACKOFF_LOCK:
+        reason = _MT_BACKOFF["reason"]
+        wait = int(max(0, _MT_BACKOFF["next_try"] - time.time()))
+    if reason == "auth":
+        msg = "роутер отклонил вход: неверный логин или пароль"
+    else:
+        msg = "нет связи с роутером"
+    return msg + (f", повтор через {wait} с" if wait > 0 else "")
+
+
 def mt_status_snapshot(network_bp):
     """Всё для плиток на дашборде одним вызовом.
     ВАЖНО: WAN bps читаем из MT_HISTORY_1H (sampler — единственный кто их пишет),
@@ -467,7 +494,7 @@ def mt_status_snapshot(network_bp):
         return {"configured": False}
     res = mt_resource(network_bp)
     if not res:
-        return {"configured": True, "ok": False, "error": "не отвечает или неверный пароль"}
+        return {"configured": True, "ok": False, "error": mt_error_text()}
     identity = mt_identity(network_bp)
     wan = mt_wan_iface(network_bp)
 
